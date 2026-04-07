@@ -1,0 +1,1411 @@
+{
+  "name": "Crestview Pediatrics - Shift Hand-Off Summary",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "crestview-stat-alert",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "d37bc6c5-8fb2-450a-ad7f-7297bc6be5bc",
+      "name": "Alert - Webhook Receiver",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        -2480,
+        640
+      ],
+      "webhookId": "c1e2f3a4-b5d6-4e7f-8a9b-0c1d2e3f4a5b"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.body || $input.first().json;\n\nconst trim = (v) => (v != null ? String(v).trim() : '');\n\nconst alertType = trim(raw.alertType);\nconst priority  = trim(raw.priority);\nconst caseId    = trim(raw.caseId);\nconst timestamp = trim(raw.timestamp) || new Date().toISOString();\n\nif (!alertType) throw new Error('Missing required field: alertType');\nif (!priority)  throw new Error('Missing required field: priority');\nif (!caseId)    throw new Error('Missing required field: caseId');\n\nconst validTypes = ['STAT_RESULT','URGENT_ARRIVAL','CODE_BLUE','CRITICAL_LAB'];\nif (!validTypes.includes(alertType)) {\n  throw new Error('Unknown alertType: ' + alertType);\n}\n\nconst dt = new Date(timestamp);\nconst dateStr = dt.toISOString().slice(0, 10).replace(/-/g, '');\nconst rand = Math.floor(Math.random() * 9000) + 1000;\nconst alertId = 'ALERT-' + dateStr + '-' + rand;\n\nconst caseLink = 'https://portal.crestviewpeds.org/secure/case/' + caseId;\n\nconst etDisplay = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/New_York',\n  year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true\n}).format(dt);\n\nreturn [{ json: {\n  alertId, alertType, priority, caseId, caseLink,\n  timestamp, etDisplay,\n  sourceSystem: trim(raw.sourceSystem) || 'Unknown',\n  requestingUnit: trim(raw.requestingUnit) || 'Unknown',\n  _validation_passed: true\n}}];"
+      },
+      "id": "6385ad69-91e4-4046-883f-89f761cbca6b",
+      "name": "Alert - Extract and Validate Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2224,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "1wXhJWE6Ud7UB_R9EmAk5_dtGrTAYh8GjEOaLjHWbj7E",
+          "mode": "list",
+          "cachedResultName": "oncall-schedule-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1wXhJWE6Ud7UB_R9EmAk5_dtGrTAYh8GjEOaLjHWbj7E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1070396373,
+          "mode": "list",
+          "cachedResultName": "oncall-schedule-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1wXhJWE6Ud7UB_R9EmAk5_dtGrTAYh8GjEOaLjHWbj7E/edit#gid=1070396373"
+        },
+        "options": {}
+      },
+      "id": "2939b759-46ec-415d-be95-cc3af3553f7c",
+      "name": "Sheets - Read On-Call Schedule",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [
+        -1968,
+        640
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "ZkhuvKVvg6eNnh7H",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const scheduleRows = $('Sheets - Read On-Call Schedule').all();\nconst alert = $('Alert - Extract and Validate Payload').first().json;\n\nconst now = new Date();\nconst etFormatter = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/New_York',\n  year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', hour12: false\n});\nconst parts = etFormatter.formatToParts(now);\nconst p = {};\nparts.forEach(x => { p[x.type] = x.value; });\nconst todayET = `${p.year}-${p.month}-${p.day}`;\nconst currentHHMM = `${p.hour}:${p.minute}`;\n\nlet match = null;\nfor (const item of scheduleRows) {\n  const row = item.json;\n  if (!row.Date || row.Date !== todayET) continue;\n  const start = row.ShiftStart || '00:00';\n  const end   = row.ShiftEnd   || '23:59';\n  const inWindow = end >= start\n    ? currentHHMM >= start && currentHHMM < end\n    : currentHHMM >= start || currentHHMM < end;\n  if (inWindow) { match = row; break; }\n}\n\nif (!match) {\n  match = scheduleRows.find(i => i.json.Date === todayET)?.json || null;\n}\n\nif (!match) {\n  return [{ json: { ...alert, _oncall_found: false, _error: 'No on-call schedule for ' + todayET } }];\n}\n\nreturn [{ json: {\n  ...alert,\n  physicianName:      match.PhysicianName,\n  physicianDiscordId: match.PhysicianDiscordId,\n  specialtyArea:      match.SpecialtyArea,\n  leadMADiscordId:    match.LeadMADiscordId,\n  leadMAName:         match.LeadMAName,\n  discordChannelId:   match.DiscordChannelId,\n  nightCallDiscordId: match.NightCallDiscordId,\n  shiftDate:          todayET,\n  _oncall_found:      true\n}}];"
+      },
+      "id": "3575904e-a48f-452a-82fd-fa9dcd52868f",
+      "name": "Code - Find Active Physician",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1728,
+        640
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "condition-001",
+              "leftValue": "={{ $json._oncall_found }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ccd8ea65-07eb-41ff-8f8f-9beeac43290d",
+      "name": "Check - Physician Found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -1472,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "= New **{{ $json.alertType }}** requires your immediate review.\n\n**Case Link:** [Open Secure Case]({{ $json.caseLink }})\n**Priority:** {{ $json.priority }}\n**Received:** {{ $json.etDisplay }}\n**Alert ID:** {{ $json.alertId }}\n\n[Click to Acknowledge]({{ $execution.resumeUrl }}?ack=yes&alertId={{ $json.alertId }}) — Click this link within 10 minutes or this alert will automatically escalate to the Lead Medical Assistant.\n\n*Crestview Pediatrics Clinical Triage | #clinical-stat*\n",
+        "options": {}
+      },
+      "id": "72987f33-60de-41f9-b36c-ab855f06cff6",
+      "name": "Discord - Send STAT Alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        -1232,
+        640
+      ],
+      "webhookId": "80bfeace-c0a2-4853-9e2e-c8d23f7ff186",
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "ghPxy6HxssQovPGz",
+          "name": "Discord Webhook account Joem Account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I",
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1375798577,
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit#gid=1375798577"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "AlertId": "={{ $('Check - Physician Found').item.json.alertId }}",
+            "Timestamp": "={{ $('Check - Physician Found').item.json.timestamp }}",
+            "AlertType": "={{ $('Check - Physician Found').item.json.alertType }}",
+            "CaseLink": "={{ $('Check - Physician Found').item.json.caseLink }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "AlertId",
+              "displayName": "AlertId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AlertType",
+              "displayName": "AlertType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "CaseLink",
+              "displayName": "CaseLink",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AssignedPhysicianDiscordId",
+              "displayName": "AssignedPhysicianDiscordId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AssignedPhysicianName",
+              "displayName": "AssignedPhysicianName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AckStatus",
+              "displayName": "AckStatus",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AckTimestamp",
+              "displayName": "AckTimestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "EscalatedTo",
+              "displayName": "EscalatedTo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Priority",
+              "displayName": "Priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ShiftDate",
+              "displayName": "ShiftDate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "1aaceafa-6c63-409e-b2a7-6b2abf7f7461",
+      "name": "Sheets - Log Alert to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [
+        -976,
+        640
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "ZkhuvKVvg6eNnh7H",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "8d09a247-15ae-4afb-b4d1-5cc4d19419af",
+      "name": "Wait - 10 Minute Ack Window",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -720,
+        640
+      ],
+      "webhookId": "bac1993a-a231-4dbe-b957-38891edffe85"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "condition-002",
+              "leftValue": "={{ $json.query?.ack ?? '' }}\n",
+              "rightValue": "yes",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f3ddcd29-114b-49a6-8468-142d5b1040d3",
+      "name": "Check - Acknowledged",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -480,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I",
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1375798577,
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit#gid=1375798577"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "AlertId",
+              "displayName": "AlertId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AlertType",
+              "displayName": "AlertType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "CaseLink",
+              "displayName": "CaseLink",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AssignedPhysicianDiscordId",
+              "displayName": "AssignedPhysicianDiscordId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AssignedPhysicianName",
+              "displayName": "AssignedPhysicianName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AckStatus",
+              "displayName": "AckStatus",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AckTimestamp",
+              "displayName": "AckTimestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "EscalatedTo",
+              "displayName": "EscalatedTo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Priority",
+              "displayName": "Priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ShiftDate",
+              "displayName": "ShiftDate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "f12914d1-dc29-4907-805a-ad6630594570",
+      "name": "Sheets - Mark Acknowledged",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [
+        -224,
+        528
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "ZkhuvKVvg6eNnh7H",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "=< Alert **{{ $('Alert - Extract and Validate Payload').first().json.alertId }}** was NOT acknowledged by  within 10 minutes.\n\n**Case Link:** [Open Secure Case]({{ $('Alert - Extract and Validate Payload').first().json.caseLink }})\n**Alert Type:** {{ $('Alert - Extract and Validate Payload').first().json.alertType }}\n**Priority:** {{ $('Alert - Extract and Validate Payload').first().json.priority }}\n**Original Timestamp:** {{ $('Alert - Extract and Validate Payload').first().json.etDisplay }}\n\nPlease contact the on-call physician directly and confirm awareness of this case.\n\n*Crestview Pediatrics Clinical Triage — Escalation | Alert escalated automatically*\n",
+        "options": {}
+      },
+      "id": "abe9d0ef-d13e-4d3f-8628-10ddc731669f",
+      "name": "Discord - Escalate to Lead MA",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        -224,
+        736
+      ],
+      "webhookId": "03cf9b6f-0164-4fae-ab4e-17e15b4a9945",
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "ghPxy6HxssQovPGz",
+          "name": "Discord Webhook account Joem Account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I",
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1375798577,
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit#gid=1375798577"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "AlertId": "={{ $('Alert - Extract and Validate Payload').first().json.alertId }}",
+            "EscalatedTo": "={{ $('Code - Find Active Physician').first().json.leadMADiscordId }}"
+          },
+          "matchingColumns": [
+            "AlertId"
+          ],
+          "schema": [
+            {
+              "id": "AlertId",
+              "displayName": "AlertId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AlertType",
+              "displayName": "AlertType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "CaseLink",
+              "displayName": "CaseLink",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AssignedPhysicianDiscordId",
+              "displayName": "AssignedPhysicianDiscordId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AssignedPhysicianName",
+              "displayName": "AssignedPhysicianName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AckStatus",
+              "displayName": "AckStatus",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AckTimestamp",
+              "displayName": "AckTimestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "EscalatedTo",
+              "displayName": "EscalatedTo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Priority",
+              "displayName": "Priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ShiftDate",
+              "displayName": "ShiftDate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "bf251394-f991-4359-a89b-9ffafbb4e5a5",
+      "name": "Sheets - Mark Escalated",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [
+        32,
+        736
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "ZkhuvKVvg6eNnh7H",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "=\"\"",
+        "options": {}
+      },
+      "id": "f5d4f38c-9bd2-4cbe-a16b-764174e91b76",
+      "name": "Discord - Ack Confirmation",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        32,
+        528
+      ],
+      "webhookId": "89306741-b541-4ff2-9ced-bf2aca9368ec",
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "ghPxy6HxssQovPGz",
+          "name": "Discord Webhook account Joem Account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {},
+      "id": "000e9ac4-2061-40c6-8780-942e3469fd0f",
+      "name": "noOp - Alert Processed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        288,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "=⚠️ **SYSTEM ALERT — No On-Call Schedule Found**\n\n**Alert ID:** {{ $json.alertId }}\n**Alert Type:** {{ $json.alertType }}\n**Priority:** {{ $json.priority }}\n**Case:** [Open Secure Case]({{ $json.caseLink }})\n**Received:** {{ $json.etDisplay }}\n**Source:** {{ $json.sourceSystem }} | {{ $json.requestingUnit }}\n\n**Error:** {{ $json._error }}\n\nA STAT alert was received but could **not be routed** — no on-call physician schedule was found for this shift. Manual intervention required immediately.\n\n*Crestview Pediatrics — Triage System | Routing failure*\n",
+        "options": {}
+      },
+      "id": "f911ceff-a0e6-48d1-b707-224e49537b8f",
+      "name": "Error - No Schedule Found",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        -1232,
+        832
+      ],
+      "webhookId": "3d68196a-ac23-4377-b192-45ad2599a7ca",
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "ghPxy6HxssQovPGz",
+          "name": "Discord Webhook account Joem Account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {},
+      "id": "8086e572-96b8-4a98-a607-d4edd0091df0",
+      "name": "Error - Workflow Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2480,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst lastNode     = data.execution?.lastNodeExecuted || 'Unknown Node';\nconst errorMessage = data.execution?.error?.message   || 'No message available';\nconst executionId  = data.execution?.id               || 'Unknown';\nconst timestamp    = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/New_York',\n  year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true\n}).format(new Date());\n\nconst discordMessage =\n  '**WORKFLOW ERROR — Crestview Triage**\\n\\n' +\n  '**Node:** ' + lastNode + '\\n' +\n  '**Error:** ' + errorMessage + '\\n' +\n  '**Execution ID:** ' + executionId + '\\n' +\n  '**Timestamp (ET):** ' + timestamp;\n\nreturn [{ json: { discordMessage, lastNode, errorMessage, executionId, timestamp } }];"
+      },
+      "id": "c78212a4-ae43-4f55-b8fb-6e448d7aedc6",
+      "name": "Code - Format Error Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2224,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "={{ $json.discordMessage }}",
+        "options": {}
+      },
+      "id": "e927b7fd-bf88-4d42-b80b-5a79e944580d",
+      "name": "Error - Discord Admin Alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        -1968,
+        1040
+      ],
+      "webhookId": "46561c17-fd0e-4078-bd91-281f3c4282b7",
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "ghPxy6HxssQovPGz",
+          "name": "Discord Webhook account Joem Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 19 * * *"
+            }
+          ]
+        }
+      },
+      "id": "b21509a8-2797-4d9b-b7f8-5e3902d0f0e2",
+      "name": "Schedule Trigger - 7PM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1488,
+        1232
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I",
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1375798577,
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit#gid=1375798577"
+        },
+        "options": {}
+      },
+      "id": "41ae293a-5d87-4c49-8f7a-279f26941ce6",
+      "name": "Sheets - Read Alert Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [
+        -1248,
+        1232
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "ZkhuvKVvg6eNnh7H",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "1wXhJWE6Ud7UB_R9EmAk5_dtGrTAYh8GjEOaLjHWbj7E",
+          "mode": "list",
+          "cachedResultName": "oncall-schedule-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1wXhJWE6Ud7UB_R9EmAk5_dtGrTAYh8GjEOaLjHWbj7E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1070396373,
+          "mode": "list",
+          "cachedResultName": "oncall-schedule-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1wXhJWE6Ud7UB_R9EmAk5_dtGrTAYh8GjEOaLjHWbj7E/edit#gid=1070396373"
+        },
+        "options": {}
+      },
+      "id": "226f0d24-e8da-44c2-9d74-214f25fcaa06",
+      "name": "Sheets - Read Tonight On-Call",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [
+        -992,
+        1232
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "ZkhuvKVvg6eNnh7H",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const alertRows = $('Sheets - Read Alert Log').all();\nconst schedRows = $('Sheets - Read Tonight On-Call').all();\n\nconst now = new Date();\nconst cutoffMs = now.getTime() - (12 * 60 * 60 * 1000);\n\nconst etFmt = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/New_York',\n  year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', hour12: true\n});\n\nconst nightCallRow = schedRows.find(r => r.json.ShiftStart === '19:00' || r.json.NightCallDiscordId);\nconst nightCallDiscordId = nightCallRow?.json?.NightCallDiscordId || 'UNKNOWN_NIGHT_CALL';\n\nconst recentAlerts = alertRows.filter(item => {\n  const ts = new Date(item.json.Timestamp);\n  return !isNaN(ts.getTime()) && ts.getTime() >= cutoffMs;\n});\n\nconst total     = recentAlerts.length;\nconst acked     = recentAlerts.filter(i => i.json.AckStatus === 'ACKNOWLEDGED').length;\nconst escalated = recentAlerts.filter(i => i.json.AckStatus === 'ESCALATED').length;\nconst pending   = recentAlerts.filter(i => i.json.AckStatus === 'PENDING').length;\n\nconst pendingItems = recentAlerts\n  .filter(i => i.json.AckStatus === 'PENDING' || i.json.Priority === 'CRITICAL')\n  .map(i => {\n    const r = i.json;\n    return `• **${r.AlertId}** | ${r.AlertType} | ${r.Priority} | [Open Case](${r.CaseLink})`;\n  })\n  .join('\\n') || 'None';\n\nconst summaryTs = etFmt.format(now);\nconst shiftDate = now.toISOString().slice(0, 10);\n\nreturn [{ json: {\n  total, acked, escalated, pending, pendingItems,\n  nightCallDiscordId, summaryTs, shiftDate,\n  _has_alerts: total > 0\n}}];"
+      },
+      "id": "b6fa1f4c-acf0-4524-942a-f7f6d4104493",
+      "name": "Code - Aggregate Last 12 Hours",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -736,
+        1232
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "condition-001",
+              "leftValue": "={{ $json.total }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c57714d5-2b58-4f59-ac65-3abff2530921",
+      "name": "Check - Any Alerts Today",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -496,
+        1232
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "=**{{ $json.shiftDate }}** Day Shift → Night Call\nGenerated: {{ $json.summaryTs }}\n\nAlerts in last 12 hours: **{{ $json.total }}**\nAcknowledged: ✅ {{ $json.acked }}\nEscalated: ⚠️ {{ $json.escalated }}\nStill PENDING: 🔴 {{ $json.pending }}\n\n**Unacknowledged / High-Priority Items:**\n{{ $json.pending > 0 ? $json.pendingItems : \"No unacknowledged items. All alerts resolved during day shift.\" }}\n\nNight call physician: <@{{ $json.nightCallDiscordId }}>\nPlease review all PENDING items immediately and confirm status before midnight.\n\n*Crestview Pediatrics — Automated Shift Hand-Off | Powered by n8n*\n",
+        "options": {}
+      },
+      "id": "4c3e2a01-dfa8-4ced-a94d-b6cca8de846d",
+      "name": "Discord - Send Shift Summary",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        1136
+      ],
+      "webhookId": "824a3454-841d-496b-830a-58eb0b6ee64a",
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "ghPxy6HxssQovPGz",
+          "name": "Discord Webhook account Joem Account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {},
+      "id": "2c4d71e9-b690-4952-81ea-bcc3588e3c7c",
+      "name": "noOp - No Alerts Today",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        1328
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I",
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1375798577,
+          "mode": "list",
+          "cachedResultName": "alert-log-template",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1LXmUsriWH0hg1I-ZgGUU1SNkTGK1X4T4xdBii4igj5I/edit#gid=1375798577"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "AlertId",
+              "displayName": "AlertId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AlertType",
+              "displayName": "AlertType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "CaseLink",
+              "displayName": "CaseLink",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AssignedPhysicianDiscordId",
+              "displayName": "AssignedPhysicianDiscordId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AssignedPhysicianName",
+              "displayName": "AssignedPhysicianName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AckStatus",
+              "displayName": "AckStatus",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AckTimestamp",
+              "displayName": "AckTimestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "EscalatedTo",
+              "displayName": "EscalatedTo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Priority",
+              "displayName": "Priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ShiftDate",
+              "displayName": "ShiftDate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "9df40635-23fd-4d8f-8e42-f6c80e865376",
+      "name": "Sheets - Log Hand-Off Sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [
+        16,
+        1136
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "ZkhuvKVvg6eNnh7H",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "continueOnFail": true
+    }
+  ],
+  "pinData": {
+    "Alert - Webhook Receiver": [
+      {
+        "json": {
+          "headers": {
+            "host": "workflow.shuakipie.dev",
+            "user-agent": "curl/8.18.0",
+            "content-length": "282",
+            "accept": "*/*",
+            "accept-encoding": "gzip, br",
+            "cdn-loop": "cloudflare; loops=1",
+            "cf-connecting-ip": "2405:8d40:48d8:18e7:11ca:ba36:f729:195c",
+            "cf-ipcountry": "PH",
+            "cf-ray": "9e8c218f082ae8a8-MNL",
+            "cf-visitor": "{\"scheme\":\"https\"}",
+            "cf-warp-tag-id": "52868366-cae4-43ab-b4bb-225475256965",
+            "connection": "keep-alive",
+            "content-type": "application/json",
+            "x-forwarded-for": "2405:8d40:48d8:18e7:11ca:ba36:f729:195c",
+            "x-forwarded-proto": "https"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "alertType": "STAT_RESULT",
+            "priority": "CRITICAL",
+            "caseId": "CVP-20260408-021",
+            "sourceSystem": "LabBridge-v2",
+            "timestamp": "2026-04-08T14:30:00Z",
+            "requestingUnit": "Urgent Care",
+            "internalNotes": "Routed automatically. No PHI in this payload."
+          },
+          "webhookUrl": "https://workflow.shuakipie.dev/webhook-test/crestview-stat-alert",
+          "executionMode": "test"
+        },
+        "pairedItem": {
+          "item": 0
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Alert - Webhook Receiver": {
+      "main": [
+        [
+          {
+            "node": "Alert - Extract and Validate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert - Extract and Validate Payload": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read On-Call Schedule",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read On-Call Schedule": {
+      "main": [
+        [
+          {
+            "node": "Code - Find Active Physician",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Find Active Physician": {
+      "main": [
+        [
+          {
+            "node": "Check - Physician Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check - Physician Found": {
+      "main": [
+        [
+          {
+            "node": "Discord - Send STAT Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error - No Schedule Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord - Send STAT Alert": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log Alert to Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log Alert to Sheet": {
+      "main": [
+        [
+          {
+            "node": "Wait - 10 Minute Ack Window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - 10 Minute Ack Window": {
+      "main": [
+        [
+          {
+            "node": "Check - Acknowledged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check - Acknowledged": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Mark Acknowledged",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Discord - Escalate to Lead MA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Mark Acknowledged": {
+      "main": [
+        [
+          {
+            "node": "Discord - Ack Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord - Ack Confirmation": {
+      "main": [
+        [
+          {
+            "node": "noOp - Alert Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord - Escalate to Lead MA": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Mark Escalated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Mark Escalated": {
+      "main": [
+        [
+          {
+            "node": "noOp - Alert Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error - No Schedule Found": {
+      "main": [
+        [
+          {
+            "node": "noOp - Alert Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error - Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code - Format Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Format Error Alert": {
+      "main": [
+        [
+          {
+            "node": "Error - Discord Admin Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger - 7PM": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read Alert Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read Alert Log": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read Tonight On-Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read Tonight On-Call": {
+      "main": [
+        [
+          {
+            "node": "Code - Aggregate Last 12 Hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Aggregate Last 12 Hours": {
+      "main": [
+        [
+          {
+            "node": "Check - Any Alerts Today",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check - Any Alerts Today": {
+      "main": [
+        [
+          {
+            "node": "Discord - Send Shift Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "noOp - No Alerts Today",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord - Send Shift Summary": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log Hand-Off Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "036a75ce-1625-4dad-8f19-b12324de84cf",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "06ad71d9a98c91a0a5507599e47db11cc077dd370cabe0f06676e80d64685435"
+  },
+  "id": "GFDojFfs0AxmAUg-vTZbw",
+  "tags": []
+}

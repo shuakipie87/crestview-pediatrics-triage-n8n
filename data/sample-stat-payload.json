@@ -1,0 +1,43 @@
+{
+  "description": "Sample STAT alert payloads for testing the Crestview Pediatrics Triage Webhook",
+  "webhookPath": "/webhook/crestview-stat-alert",
+  "curlExample": "curl -X POST http://localhost:5678/webhook/crestview-stat-alert -H \"Content-Type: application/json\" -d @sample-stat-payload.json (send one payload at a time)",
+  "payloads": [
+    {
+      "alertType": "STAT_RESULT",
+      "priority": "CRITICAL",
+      "caseId": "CVP-20260408-004",
+      "sourceSystem": "LabBridge-v2",
+      "timestamp": "2026-04-08T15:22:00Z",
+      "requestingUnit": "Urgent Care",
+      "internalNotes": "Routed automatically. No PHI in this payload."
+    },
+    {
+      "alertType": "URGENT_ARRIVAL",
+      "priority": "HIGH",
+      "caseId": "CVP-20260408-007",
+      "sourceSystem": "AdmitTrack-v3",
+      "timestamp": "2026-04-08T16:05:43Z",
+      "requestingUnit": "Emergency Department",
+      "internalNotes": "Routed automatically. No PHI in this payload."
+    },
+    {
+      "alertType": "CODE_BLUE",
+      "priority": "CRITICAL",
+      "caseId": "CVP-20260409-011",
+      "sourceSystem": "MonitorHub-v1",
+      "timestamp": "2026-04-09T03:18:29Z",
+      "requestingUnit": "NICU",
+      "internalNotes": "Routed automatically. No PHI in this payload."
+    },
+    {
+      "alertType": "CRITICAL_LAB",
+      "priority": "CRITICAL",
+      "caseId": "CVP-20260409-015",
+      "sourceSystem": "LabBridge-v2",
+      "timestamp": "2026-04-09T11:42:10Z",
+      "requestingUnit": "General Pediatrics",
+      "internalNotes": "Routed automatically. No PHI in this payload."
+    }
+  ]
+}

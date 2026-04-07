@@ -1,0 +1,642 @@
+{
+  "name": "Crestview Pediatrics - Clinical Triage & Escalation",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1.0.0",
+  "nodes": [
+    {
+      "id": "a1c2d3e4-0001-4000-8100-000000000001",
+      "name": "Alert - Webhook Receiver",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [0, 300],
+      "webhookId": "c1e2f3a4-b5d6-4e7f-8a9b-0c1d2e3f4a5b",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "crestview-stat-alert",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1c2d3e4-0002-4000-8100-000000000002",
+      "name": "Alert - Extract and Validate Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.body || $input.first().json;\n\nconst trim = (v) => (v != null ? String(v).trim() : '');\n\nconst alertType = trim(raw.alertType);\nconst priority  = trim(raw.priority);\nconst caseId    = trim(raw.caseId);\nconst timestamp = trim(raw.timestamp) || new Date().toISOString();\n\nif (!alertType) throw new Error('Missing required field: alertType');\nif (!priority)  throw new Error('Missing required field: priority');\nif (!caseId)    throw new Error('Missing required field: caseId');\n\nconst validTypes = ['STAT_RESULT','URGENT_ARRIVAL','CODE_BLUE','CRITICAL_LAB'];\nif (!validTypes.includes(alertType)) {\n  throw new Error('Unknown alertType: ' + alertType);\n}\n\nconst dt = new Date(timestamp);\nconst dateStr = dt.toISOString().slice(0, 10).replace(/-/g, '');\nconst rand = Math.floor(Math.random() * 9000) + 1000;\nconst alertId = 'ALERT-' + dateStr + '-' + rand;\n\nconst caseLink = 'https://portal.crestviewpeds.org/secure/case/' + caseId;\n\nconst etDisplay = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/New_York',\n  year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true\n}).format(dt);\n\nreturn [{ json: {\n  alertId, alertType, priority, caseId, caseLink,\n  timestamp, etDisplay,\n  sourceSystem: trim(raw.sourceSystem) || 'Unknown',\n  requestingUnit: trim(raw.requestingUnit) || 'Unknown',\n  _validation_passed: true\n}}];"
+      }
+    },
+    {
+      "id": "a1c2d3e4-0003-4000-8100-000000000003",
+      "name": "Sheets - Read On-Call Schedule",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [500, 300],
+      "continueOnFail": true,
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.CRESTVIEW_SHEETS_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "On-Call Schedule",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLACEHOLDER_SHEETS_CRED",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0004-4000-8100-000000000004",
+      "name": "Code - Find Active Physician",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [750, 300],
+      "continueOnFail": true,
+      "parameters": {
+        "jsCode": "const scheduleRows = $('Sheets - Read On-Call Schedule').all();\nconst alert = $('Alert - Extract and Validate Payload').first().json;\n\nconst now = new Date();\nconst etFormatter = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/New_York',\n  year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', hour12: false\n});\nconst parts = etFormatter.formatToParts(now);\nconst p = {};\nparts.forEach(x => { p[x.type] = x.value; });\nconst todayET = `${p.year}-${p.month}-${p.day}`;\nconst currentHHMM = `${p.hour}:${p.minute}`;\n\nlet match = null;\nfor (const item of scheduleRows) {\n  const row = item.json;\n  if (!row.Date || row.Date !== todayET) continue;\n  const start = row.ShiftStart || '00:00';\n  const end   = row.ShiftEnd   || '23:59';\n  const inWindow = end >= start\n    ? currentHHMM >= start && currentHHMM < end\n    : currentHHMM >= start || currentHHMM < end;\n  if (inWindow) { match = row; break; }\n}\n\nif (!match) {\n  match = scheduleRows.find(i => i.json.Date === todayET)?.json || null;\n}\n\nif (!match) {\n  return [{ json: { ...alert, _oncall_found: false, _error: 'No on-call schedule for ' + todayET } }];\n}\n\nreturn [{ json: {\n  ...alert,\n  physicianName:      match.PhysicianName,\n  physicianDiscordId: match.PhysicianDiscordId,\n  specialtyArea:      match.SpecialtyArea,\n  leadMADiscordId:    match.LeadMADiscordId,\n  leadMAName:         match.LeadMAName,\n  discordChannelId:   match.DiscordChannelId,\n  nightCallDiscordId: match.NightCallDiscordId,\n  shiftDate:          todayET,\n  _oncall_found:      true\n}}];"
+      }
+    },
+    {
+      "id": "a1c2d3e4-0005-4000-8100-000000000005",
+      "name": "Check - Physician Found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1000, 300],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition-001",
+              "leftValue": "={{ $json._oncall_found }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0006-4000-8100-000000000006",
+      "name": "Discord - Send STAT Alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [1250, 300],
+      "continueOnFail": true,
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "={{ $env.DISCORD_CLINICAL_STAT_WEBHOOK }}",
+        "content": "=\"\"",
+        "options": {
+          "embeds": {
+            "values": [
+              {
+                "color": 15548997,
+                "title": "STAT ALERT — Action Required",
+                "description": "=<@{{ $json.physicianDiscordId }}> New **{{ $json.alertType }}** requires your immediate review.\n\n**Case Link:** [Open Secure Case]({{ $json.caseLink }})\n**Priority:** {{ $json.priority }}\n**Received:** {{ $json.etDisplay }}\n**Alert ID:** {{ $json.alertId }}\n\n[Click to Acknowledge]({{ $execution.resumeUrl }}?ack=yes&alertId={{ $json.alertId }}) — React ✅ or click this link within 10 minutes or this alert escalates to Lead MA.",
+                "footer": {
+                  "iconUrl": "",
+                  "text": "Crestview Pediatrics Clinical Triage | #clinical-stat"
+                },
+                "timestamp": "={{ new Date().toISOString() }}"
+              }
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "PLACEHOLDER_DISCORD_STAT_CRED",
+          "name": "Discord Webhook - Clinical STAT"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0007-4000-8100-000000000007",
+      "name": "Sheets - Log Alert to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [1500, 300],
+      "continueOnFail": true,
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.CRESTVIEW_SHEETS_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Alert Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "AlertId": "={{ $json.alertId }}",
+            "Timestamp": "={{ $json.timestamp }}",
+            "AlertType": "={{ $json.alertType }}",
+            "CaseLink": "={{ $json.caseLink }}",
+            "AssignedPhysicianDiscordId": "={{ $json.physicianDiscordId }}",
+            "AssignedPhysicianName": "={{ $json.physicianName }}",
+            "AckStatus": "PENDING",
+            "AckTimestamp": "",
+            "EscalatedTo": "",
+            "Priority": "={{ $json.priority }}",
+            "ShiftDate": "={{ $json.shiftDate }}"
+          }
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLACEHOLDER_SHEETS_CRED",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0008-4000-8100-000000000008",
+      "name": "Wait - 10 Minute Ack Window",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1750, 300],
+      "parameters": {
+        "resume": "webhook",
+        "options": {
+          "limitWaitTime": true,
+          "limitType": "duration",
+          "resumeAmount": 10,
+          "resumeUnit": "minutes"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0009-4000-8100-000000000009",
+      "name": "Check - Acknowledged",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2000, 300],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition-002",
+              "leftValue": "={{ $json.query?.ack }}",
+              "rightValue": "yes",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0010-4000-8100-000000000010",
+      "name": "Sheets - Mark Acknowledged",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [2250, 200],
+      "continueOnFail": true,
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.CRESTVIEW_SHEETS_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Alert Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "AlertId": "={{ $('Alert - Extract and Validate Payload').first().json.alertId }}",
+            "AckStatus": "ACKNOWLEDGED",
+            "AckTimestamp": "={{ new Date().toISOString() }}"
+          }
+        },
+        "columnToMatchOn": "AlertId",
+        "valueToMatchOn": "={{ $('Alert - Extract and Validate Payload').first().json.alertId }}",
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLACEHOLDER_SHEETS_CRED",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0011-4000-8100-000000000011",
+      "name": "Discord - Escalate to Lead MA",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [2250, 400],
+      "continueOnFail": true,
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "={{ $env.DISCORD_CLINICAL_STAT_WEBHOOK }}",
+        "content": "=\"\"",
+        "options": {
+          "embeds": {
+            "values": [
+              {
+                "color": 16776960,
+                "title": "ESCALATION — Unacknowledged STAT Alert",
+                "description": "=<@{{ $('Code - Find Active Physician').first().json.leadMADiscordId }}> Alert **{{ $('Alert - Extract and Validate Payload').first().json.alertId }}** was NOT acknowledged by <@{{ $('Code - Find Active Physician').first().json.physicianDiscordId }}> within 10 minutes.\n\n**Case Link:** [Open Secure Case]({{ $('Alert - Extract and Validate Payload').first().json.caseLink }})\n**Alert Type:** {{ $('Alert - Extract and Validate Payload').first().json.alertType }}\n**Priority:** {{ $('Alert - Extract and Validate Payload').first().json.priority }}\n**Original Timestamp:** {{ $('Alert - Extract and Validate Payload').first().json.etDisplay }}\n\nPlease contact the on-call physician directly and confirm awareness.",
+                "footer": {
+                  "iconUrl": "",
+                  "text": "Crestview Pediatrics Clinical Triage — Escalation"
+                },
+                "timestamp": "={{ new Date().toISOString() }}"
+              }
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "PLACEHOLDER_DISCORD_STAT_CRED",
+          "name": "Discord Webhook - Clinical STAT"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0012-4000-8100-000000000012",
+      "name": "Sheets - Mark Escalated",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [2500, 400],
+      "continueOnFail": true,
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.CRESTVIEW_SHEETS_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Alert Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "AlertId": "={{ $('Alert - Extract and Validate Payload').first().json.alertId }}",
+            "AckStatus": "ESCALATED",
+            "EscalatedTo": "={{ $('Code - Find Active Physician').first().json.leadMADiscordId }}"
+          }
+        },
+        "columnToMatchOn": "AlertId",
+        "valueToMatchOn": "={{ $('Alert - Extract and Validate Payload').first().json.alertId }}",
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLACEHOLDER_SHEETS_CRED",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0013-4000-8100-000000000013",
+      "name": "Discord - Ack Confirmation",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [2500, 200],
+      "continueOnFail": true,
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "={{ $env.DISCORD_CLINICAL_STAT_WEBHOOK }}",
+        "content": "=\"\"",
+        "options": {
+          "embeds": {
+            "values": [
+              {
+                "color": 3066993,
+                "title": "ACK Confirmed",
+                "description": "=**{{ $('Code - Find Active Physician').first().json.physicianName }}** acknowledged alert **{{ $('Alert - Extract and Validate Payload').first().json.alertId }}**.\nNo escalation required.",
+                "footer": {
+                  "iconUrl": "",
+                  "text": "Crestview Pediatrics Clinical Triage"
+                },
+                "timestamp": "={{ new Date().toISOString() }}"
+              }
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "PLACEHOLDER_DISCORD_STAT_CRED",
+          "name": "Discord Webhook - Clinical STAT"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0014-4000-8100-000000000014",
+      "name": "noOp - Alert Processed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [2750, 300],
+      "parameters": {}
+    },
+    {
+      "id": "a1c2d3e4-0015-4000-8100-000000000015",
+      "name": "Error - No Schedule Found",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [1250, 500],
+      "continueOnFail": true,
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "={{ $env.DISCORD_ADMIN_WEBHOOK }}",
+        "content": "=\"\"",
+        "options": {
+          "embeds": {
+            "values": [
+              {
+                "color": 15548997,
+                "title": "ROUTING FAILURE — No On-Call Schedule Found",
+                "description": "=A STAT alert arrived but no on-call physician could be matched for today.\n\n**Alert ID:** {{ $json.alertId }}\n**Alert Type:** {{ $json.alertType }}\n**Priority:** {{ $json.priority }}\n\nPlease manually assign this alert and update the On-Call Schedule in Google Sheets.",
+                "footer": {
+                  "iconUrl": "",
+                  "text": "Crestview Pediatrics — #clinical-ops-admin"
+                },
+                "timestamp": "={{ new Date().toISOString() }}"
+              }
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "PLACEHOLDER_DISCORD_ADMIN_CRED",
+          "name": "Discord Webhook - Admin"
+        }
+      }
+    },
+    {
+      "id": "a1c2d3e4-0016-4000-8100-000000000016",
+      "name": "Error - Workflow Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 700],
+      "parameters": {}
+    },
+    {
+      "id": "a1c2d3e4-0017-4000-8100-000000000017",
+      "name": "Code - Format Error Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [250, 700],
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst lastNode     = data.execution?.lastNodeExecuted || 'Unknown Node';\nconst errorMessage = data.execution?.error?.message   || 'No message available';\nconst executionId  = data.execution?.id               || 'Unknown';\nconst timestamp    = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/New_York',\n  year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true\n}).format(new Date());\n\nconst discordMessage =\n  '**WORKFLOW ERROR — Crestview Triage**\\n\\n' +\n  '**Node:** ' + lastNode + '\\n' +\n  '**Error:** ' + errorMessage + '\\n' +\n  '**Execution ID:** ' + executionId + '\\n' +\n  '**Timestamp (ET):** ' + timestamp;\n\nreturn [{ json: { discordMessage, lastNode, errorMessage, executionId, timestamp } }];"
+      }
+    },
+    {
+      "id": "a1c2d3e4-0018-4000-8100-000000000018",
+      "name": "Error - Discord Admin Alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [500, 700],
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "={{ $env.DISCORD_ADMIN_WEBHOOK }}",
+        "content": "={{ $json.discordMessage }}",
+        "options": {}
+      },
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "PLACEHOLDER_DISCORD_ADMIN_CRED",
+          "name": "Discord Webhook - Admin"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Alert - Webhook Receiver": {
+      "main": [
+        [
+          {
+            "node": "Alert - Extract and Validate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert - Extract and Validate Payload": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read On-Call Schedule",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read On-Call Schedule": {
+      "main": [
+        [
+          {
+            "node": "Code - Find Active Physician",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Find Active Physician": {
+      "main": [
+        [
+          {
+            "node": "Check - Physician Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check - Physician Found": {
+      "main": [
+        [
+          {
+            "node": "Discord - Send STAT Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error - No Schedule Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord - Send STAT Alert": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log Alert to Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log Alert to Sheet": {
+      "main": [
+        [
+          {
+            "node": "Wait - 10 Minute Ack Window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - 10 Minute Ack Window": {
+      "main": [
+        [
+          {
+            "node": "Check - Acknowledged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check - Acknowledged": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Mark Acknowledged",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Discord - Escalate to Lead MA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Mark Acknowledged": {
+      "main": [
+        [
+          {
+            "node": "Discord - Ack Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord - Ack Confirmation": {
+      "main": [
+        [
+          {
+            "node": "noOp - Alert Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord - Escalate to Lead MA": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Mark Escalated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Mark Escalated": {
+      "main": [
+        [
+          {
+            "node": "noOp - Alert Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error - No Schedule Found": {
+      "main": [
+        [
+          {
+            "node": "noOp - Alert Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error - Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code - Format Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Format Error Alert": {
+      "main": [
+        [
+          {
+            "node": "Error - Discord Admin Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
